@@ -215,8 +215,7 @@ class StreamApiClient(val config: ApiConfigManager) {
             timestamp.toString(),
             bodyMd5,
             resource
-        ).joinToString("
-")
+        ).joinToString("\n")
 
         val keyBytes = Base64.decode(GATEWAY_SECRET_ONLINE, Base64.DEFAULT)
         val mac = Mac.getInstance("HmacMD5")
