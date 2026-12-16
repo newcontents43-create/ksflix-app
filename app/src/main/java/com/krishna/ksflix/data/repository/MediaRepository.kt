@@ -96,11 +96,27 @@ class MediaRepository(
             bodyJson = JSONObject().put("page", 1).put("pageSize", 24)
         )
         val data = res.optJSONObject("data")
-        val arr = data?.optJSONArray("items")
-            ?: data?.optJSONArray("subjects")
-            ?: data?.optJSONArray("list")
-            ?: res.optJSONArray("items")
-        ContentSafetyFilter.filterItems(parseMediaList(arr))
+        val out = mutableListOf<MediaItem>()
+
+        // search/v2 returns data.results[].subjects
+        val resultsArr = data?.optJSONArray("results")
+        if (resultsArr != null) {
+            for (i in 0 until resultsArr.length()) {
+                val grp = resultsArr.optJSONObject(i) ?: continue
+                val subs = grp.optJSONArray("subjects") ?: grp.optJSONArray("items")
+                out.addAll(parseMediaList(subs))
+            }
+        }
+
+        if (out.isEmpty()) {
+            val arr = data?.optJSONArray("items")
+                ?: data?.optJSONArray("subjects")
+                ?: data?.optJSONArray("list")
+                ?: res.optJSONArray("items")
+            out.addAll(parseMediaList(arr))
+        }
+
+        ContentSafetyFilter.filterItems(out.distinctBy { it.subjectId })
     }
 
     suspend fun getTopRankings(tabId: Int = 1): List<MediaItem> = withContext(Dispatchers.IO) {
@@ -307,31 +323,50 @@ class MediaRepository(
             "X-M-Version" to "4.0.02"
         )
 
-        val paramsV2 = LinkedHashMap<String, String>().apply {
+        val paramsWithEp = LinkedHashMap<String, String>().apply {
             put("subjectId", subjectId)
             if (season > 0) put("se", season.toString())
             if (episode > 0) put("ep", episode.toString())
             if (!resourceId.isNullOrBlank()) put("resourceId", resourceId)
         }
+        val paramsMovie = LinkedHashMap<String, String>().apply {
+            put("subjectId", subjectId)
+            if (!resourceId.isNullOrBlank()) put("resourceId", resourceId)
+        }
+        val paramsMovieZero = LinkedHashMap<String, String>().apply {
+            put("subjectId", subjectId)
+            put("se", "0")
+            put("ep", "0")
+            if (!resourceId.isNullOrBlank()) put("resourceId", resourceId)
+        }
 
-        var res = client.request(
-            method = "GET",
-            endpoint = "/wefeed-mobile-bff/subject-api/play-info/v2",
-            params = paramsV2,
-            extraHeaders = playHeaders
+        val attempts = listOf(
+            "/wefeed-mobile-bff/subject-api/play-info/v2" to paramsWithEp,
+            "/wefeed-mobile-bff/subject-api/play-info/v2" to paramsMovie,
+            "/wefeed-mobile-bff/subject-api/play-info/v2" to paramsMovieZero,
+            "/wefeed-mobile-bff/subject-api/play-info" to paramsWithEp,
+            "/wefeed-mobile-bff/subject-api/play-info" to paramsMovieZero
         )
-        var data = res.optJSONObject("data")
-        var streamArr = data?.optJSONArray("streams") ?: data?.optJSONArray("streamList")
 
-        if (streamArr == null || streamArr.length() == 0) {
-            res = client.request(
+        var data: JSONObject? = null
+        var streamArr: JSONArray? = null
+        for ((epPath, epParams) in attempts) {
+            val res = client.request(
                 method = "GET",
-                endpoint = "/wefeed-mobile-bff/subject-api/play-info",
-                params = paramsV2,
+                endpoint = epPath,
+                params = epParams,
                 extraHeaders = playHeaders
             )
-            data = res.optJSONObject("data")
-            streamArr = data?.optJSONArray("streams") ?: data?.optJSONArray("streamList")
+            val d = res.optJSONObject("data")
+            val arr = d?.optJSONArray("streams") ?: d?.optJSONArray("streamList")
+            if (arr != null && arr.length() > 0) {
+                data = d
+                streamArr = arr
+                break
+            }
+            if (data == null && d != null) {
+                data = d
+            }
         }
 
         if (data == null) throw IllegalStateException("No stream data returned by server")
