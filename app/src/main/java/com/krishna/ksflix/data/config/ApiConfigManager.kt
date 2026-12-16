@@ -9,9 +9,8 @@ class ApiConfigManager(context: Context) {
         context.getSharedPreferences("ksflix_prefs", Context.MODE_PRIVATE)
 
     companion object {
-        const val DEFAULT_GUEST_TOKEN =
-            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1aWQiOjcwNjU5NDg0MTAyMTM4MTYyMzIsInV0cCI6MSwiZXhwIjoxNzkxNzMyMjMzLCJpYXQiOjE3ODM5NTU5MzN9.7iyEzTj4vWAbOF0oXwNnZ0p3Nc1QaO6K9eMiGFyVfGs"
-        const val DEFAULT_GUEST_UID = "7065948410213816232"
+        const val DEFAULT_GUEST_TOKEN = ""
+        const val DEFAULT_GUEST_UID = ""
         const val DEFAULT_UPDATE_MANIFEST_URL = ""
 
         val DEFAULT_HOST_POOL = listOf(

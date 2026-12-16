@@ -48,7 +48,8 @@ class MediaRepository(
             params = mapOf("tabId" to tabId.toString(), "page" to page.toString(), "pageSize" to "24")
         )
         val data = res.optJSONObject("data")
-        val opList = data?.optJSONArray("operatingList")
+        val opList = data?.optJSONArray("items")
+            ?: data?.optJSONArray("operatingList")
             ?: data?.optJSONArray("sections")
             ?: data?.optJSONArray("list")
             ?: res.optJSONArray("sections")
@@ -62,6 +63,7 @@ class MediaRepository(
                 val rawItems = sec.optJSONArray("subjects")
                     ?: sec.optJSONArray("items")
                     ?: sec.optJSONObject("banner")?.optJSONArray("items")
+                    ?: sec.optJSONObject("banner")?.optJSONArray("banners")
                     ?: sec.optJSONArray("list")
                 val items = parseMediaList(rawItems)
                 if (items.isNotEmpty()) {

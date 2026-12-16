@@ -324,6 +324,9 @@ class StreamApiClient(val config: ApiConfigManager) {
         }
 
         val cleanPath = if (endpoint.startsWith("/")) endpoint else "/$endpoint"
+        if (config.authToken.isBlank() && !retriedAuth && !cleanPath.contains("visitor-login")) {
+            visitorLogin()
+        }
         val bodyBytes = bodyJson?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
         val startIdx = activeHostIdx % hosts.size
         var lastCode = 500
@@ -383,7 +386,7 @@ class StreamApiClient(val config: ApiConfigManager) {
         }
 
         // Auto-refresh guest session once on 401/403
-        if ((lastCode == 401 || lastCode == 403) && config.isGuestMode && !retriedAuth && !cleanPath.contains("visitor-login")) {
+        if ((lastCode == 401 || lastCode == 403 || lastCode == 407) && config.isGuestMode && !retriedAuth && !cleanPath.contains("visitor-login")) {
             if (visitorLogin()) {
                 return@withContext request(method, endpoint, params, bodyJson, extraHeaders, retriedAuth = true)
             }
