@@ -36,47 +36,82 @@ class MediaRepository(
     }
 
     suspend fun ensureSession() {
-        // Connect your custom auth/session handshake here if required by your backend.
+        if (config.authToken.isBlank()) {
+            client.visitorLogin()
+        }
     }
 
     suspend fun getTabSections(tabId: Int = TAB_HOME, page: Int = 1): List<HomeSection> = withContext(Dispatchers.IO) {
         val res = client.request(
             method = "GET",
-            endpoint = "/api/v1/catalog/tabs",
-            params = mapOf("tabId" to tabId.toString(), "page" to page.toString())
+            endpoint = "/wefeed-mobile-bff/tab-operating",
+            params = mapOf("tabId" to tabId.toString(), "page" to page.toString(), "pageSize" to "24")
         )
-        val arr = res.optJSONObject("data")?.optJSONArray("sections")
+        val data = res.optJSONObject("data")
+        val opList = data?.optJSONArray("operatingList")
+            ?: data?.optJSONArray("sections")
+            ?: data?.optJSONArray("list")
             ?: res.optJSONArray("sections")
-            ?: return@withContext emptyList()
 
         val sections = mutableListOf<HomeSection>()
-        for (i in 0 until arr.length()) {
-            val sec = arr.optJSONObject(i) ?: continue
-            val title = sec.optString("title", "").trim()
-            if (ContentSafetyFilter.isBlockedQuery(title)) continue
-            val items = parseMediaList(sec.optJSONArray("items"))
-            if (items.isNotEmpty()) {
-                sections.add(
-                    HomeSection(
-                        title = title.ifBlank { "Featured" },
-                        type = sec.optString("type", "SUBJECTS_MOVIE"),
-                        items = items
+        if (opList != null) {
+            for (i in 0 until opList.length()) {
+                val sec = opList.optJSONObject(i) ?: continue
+                val title = sec.optString("title", sec.optString("name", "")).trim()
+                if (title.isNotBlank() && ContentSafetyFilter.isBlockedQuery(title)) continue
+                val rawItems = sec.optJSONArray("subjects")
+                    ?: sec.optJSONArray("items")
+                    ?: sec.optJSONObject("banner")?.optJSONArray("items")
+                    ?: sec.optJSONArray("list")
+                val items = parseMediaList(rawItems)
+                if (items.isNotEmpty()) {
+                    sections.add(
+                        HomeSection(
+                            title = title.ifBlank { "Featured" },
+                            type = sec.optString("type", "SUBJECTS_MOVIE"),
+                            items = items
+                        )
                     )
-                )
+                }
             }
         }
+
+        // Fallback to daily-movie-rec if operatingList is empty on page 1
+        if (sections.isEmpty() && page == 1) {
+            val fallbackItems = getTrending()
+            if (fallbackItems.isNotEmpty()) {
+                sections.add(HomeSection(title = "Trending Now", type = "SUBJECTS_MOVIE", items = fallbackItems))
+            }
+        }
+
         ContentSafetyFilter.filterSections(sections)
     }
 
     suspend fun getTrending(): List<MediaItem> = withContext(Dispatchers.IO) {
-        val res = client.request("GET", "/api/v1/catalog/trending")
-        val arr = res.optJSONObject("data")?.optJSONArray("items") ?: res.optJSONArray("items")
+        val res = client.request(
+            method = "POST",
+            endpoint = "/subject-api/daily-movie-rec",
+            bodyJson = JSONObject().put("page", 1).put("pageSize", 24)
+        )
+        val data = res.optJSONObject("data")
+        val arr = data?.optJSONArray("items")
+            ?: data?.optJSONArray("subjects")
+            ?: data?.optJSONArray("list")
+            ?: res.optJSONArray("items")
         ContentSafetyFilter.filterItems(parseMediaList(arr))
     }
 
     suspend fun getTopRankings(tabId: Int = 1): List<MediaItem> = withContext(Dispatchers.IO) {
-        val res = client.request("GET", "/api/v1/catalog/rankings", params = mapOf("tabId" to tabId.toString()))
-        val arr = res.optJSONObject("data")?.optJSONArray("items") ?: res.optJSONArray("items")
+        val res = client.request(
+            method = "GET",
+            endpoint = "/wefeed-mobile-bff/tab/ranking-list",
+            params = mapOf("tabId" to tabId.toString(), "categoryType" to "all", "page" to "1", "perPage" to "20")
+        )
+        val data = res.optJSONObject("data")
+        val arr = data?.optJSONArray("items")
+            ?: data?.optJSONArray("subjects")
+            ?: data?.optJSONArray("subjectList")
+            ?: data?.optJSONArray("list")
         ContentSafetyFilter.filterItems(parseMediaList(arr))
     }
 
@@ -85,28 +120,53 @@ class MediaRepository(
         if (clean.isBlank() || ContentSafetyFilter.isBlockedQuery(clean)) return@withContext emptyList()
         if (page == 1) db.addRecentSearch(clean)
 
-        val res = client.request(
-            method = "GET",
-            endpoint = "/api/v1/catalog/search",
-            params = mapOf(
-                "q" to clean,
-                "page" to page.toString(),
-                "type" to subjectType.toString()
-            )
+        val payload = JSONObject().apply {
+            put("keyword", clean)
+            put("page", page)
+            put("perPage", 20)
+            put("pageSize", 20)
+            put("subjectType", subjectType)
+            put("type", subjectType)
+            put("q", clean)
+        }
+
+        var res = client.request(
+            method = "POST",
+            endpoint = "/wefeed-mobile-bff/subject-api/search/v2",
+            bodyJson = payload
         )
-        val arr = res.optJSONObject("data")?.optJSONArray("items") ?: res.optJSONArray("items")
+        if (res.optInt("code", -1) != 0) {
+            res = client.request(
+                method = "POST",
+                endpoint = "/wefeed-mobile-bff/subject-api/search",
+                bodyJson = payload
+            )
+        }
+
+        val data = res.optJSONObject("data")
+        val arr = data?.optJSONArray("items")
+            ?: data?.optJSONArray("subjects")
+            ?: data?.optJSONArray("list")
+            ?: res.optJSONArray("items")
         ContentSafetyFilter.filterItems(parseMediaList(arr))
     }
 
     suspend fun getSearchSuggestions(): List<String> = withContext(Dispatchers.IO) {
-        val res = client.request("GET", "/api/v1/catalog/suggestions")
-        val arr = res.optJSONObject("data")?.optJSONArray("items") ?: res.optJSONArray("items")
+        val res = client.request(
+            method = "GET",
+            endpoint = "/wefeed-mobile-bff/subject-api/search-rank",
+            params = mapOf("page" to "1", "pageSize" to "12")
+        )
+        val data = res.optJSONObject("data")
+        val arr = data?.optJSONArray("everyoneSearch")
+            ?: data?.optJSONArray("items")
+            ?: data?.optJSONArray("list")
             ?: return@withContext emptyList()
         val out = mutableListOf<String>()
         for (i in 0 until arr.length()) {
             val word = when (val el = arr.opt(i)) {
                 is String -> el
-                is JSONObject -> el.optString("keyword", el.optString("title", ""))
+                is JSONObject -> el.optString("title", el.optString("keyword", el.optString("word", "")))
                 else -> ""
             }.trim()
             if (word.isNotBlank() && !ContentSafetyFilter.isBlockedQuery(word)) {
@@ -120,21 +180,25 @@ class MediaRepository(
         val params = LinkedHashMap<String, String>()
         params.putAll(filters)
         params["page"] = page.toString()
-        val res = client.request("GET", "/api/v1/catalog/filter", params = params)
-        val arr = res.optJSONObject("data")?.optJSONArray("items") ?: res.optJSONArray("items")
+        params["pageSize"] = "24"
+        val res = client.request("GET", "/wefeed-mobile-bff/subject-api/filter-items", params = params)
+        val data = res.optJSONObject("data")
+        val arr = data?.optJSONArray("items")
+            ?: data?.optJSONArray("subjects")
+            ?: data?.optJSONArray("list")
         ContentSafetyFilter.filterItems(parseMediaList(arr))
     }
 
     suspend fun getDetail(subjectId: String): MediaDetail? = withContext(Dispatchers.IO) {
-        val res = client.request("GET", "/api/v1/media/detail", params = mapOf("id" to subjectId))
+        val res = client.request("GET", "/subject-api/get", params = mapOf("subjectId" to subjectId))
         val data = res.optJSONObject("data") ?: return@withContext null
-        val itemObj = data.optJSONObject("item") ?: data
+        val itemObj = data.optJSONObject("subject") ?: data.optJSONObject("item") ?: data
         if (ContentSafetyFilter.isBlockedJson(itemObj)) return@withContext null
 
         val item = parseMediaItem(itemObj) ?: return@withContext null
 
         val cast = mutableListOf<CastMember>()
-        val castArr = data.optJSONArray("cast")
+        val castArr = data.optJSONArray("stars") ?: data.optJSONArray("cast") ?: itemObj.optJSONArray("staffList")
         if (castArr != null) {
             for (i in 0 until castArr.length()) {
                 val c = castArr.optJSONObject(i) ?: continue
@@ -143,8 +207,8 @@ class MediaRepository(
                     cast.add(
                         CastMember(
                             name = name,
-                            role = c.optString("role", ""),
-                            avatar = c.optString("avatar", "")
+                            role = c.optString("character", c.optString("role", "")),
+                            avatar = c.optString("avatarUrl", c.optString("avatar", ""))
                         )
                     )
                 }
@@ -152,40 +216,58 @@ class MediaRepository(
         }
 
         val languages = mutableListOf<LanguageOption>()
-        val langArr = data.optJSONArray("languages")
-        if (langArr != null) {
-            for (i in 0 until langArr.length()) {
-                val l = langArr.optJSONObject(i) ?: continue
+        val dubArr = itemObj.optJSONArray("dubs") ?: data.optJSONArray("languages")
+        if (dubArr != null) {
+            for (i in 0 until dubArr.length()) {
+                val l = dubArr.optJSONObject(i) ?: continue
+                val subId = l.optString("subjectId", subjectId).ifBlank { subjectId }
+                val langName = l.optString("lanName", l.optString("name", "Default")).ifBlank { "Default" }
                 languages.add(
                     LanguageOption(
                         resourceId = l.optString("resourceId", "").ifBlank { null },
-                        subjectId = l.optString("subjectId", subjectId),
-                        name = l.optString("name", "Default"),
+                        subjectId = subId,
+                        name = langName,
                         type = l.optString("type", "dub")
                     )
                 )
             }
         }
 
+        // Fetch seasons & episodes via season-info
         val seasons = mutableListOf<SeasonGroup>()
-        val seasonsArr = data.optJSONArray("seasons")
+        val seasonRes = client.request("GET", "/subject-api/season-info", params = mapOf("subjectId" to subjectId))
+        val seasonData = seasonRes.optJSONObject("data")
+        val seasonsArr = seasonData?.optJSONArray("seasons") ?: data.optJSONArray("seasons")
         if (seasonsArr != null) {
             for (i in 0 until seasonsArr.length()) {
                 val s = seasonsArr.optJSONObject(i) ?: continue
-                val seNum = s.optInt("seasonNumber", i + 1)
+                val seNum = s.optInt("se", s.optInt("seasonNumber", i + 1)).coerceAtLeast(1)
+                val maxEp = s.optInt("maxEp", 0)
                 val epsArr = s.optJSONArray("episodes")
                 val eps = mutableListOf<EpisodeItem>()
-                if (epsArr != null) {
+                if (epsArr != null && epsArr.length() > 0) {
                     for (j in 0 until epsArr.length()) {
                         val e = epsArr.optJSONObject(j) ?: continue
-                        val epNum = e.optInt("episode", j + 1)
+                        val epNum = e.optInt("ep", e.optInt("episode", j + 1))
                         eps.add(
                             EpisodeItem(
                                 season = seNum,
                                 episode = epNum,
-                                title = e.optString("title", "Episode $epNum"),
+                                title = e.optString("title", "Episode $epNum").ifBlank { "Episode $epNum" },
                                 id = e.optString("id", "${subjectId}_${seNum}_${epNum}"),
                                 thumbnail = e.optString("thumbnail", "")
+                            )
+                        )
+                    }
+                } else if (maxEp > 0) {
+                    for (epNum in 1..maxEp) {
+                        eps.add(
+                            EpisodeItem(
+                                season = seNum,
+                                episode = epNum,
+                                title = "Episode $epNum",
+                                id = "${subjectId}_${seNum}_${epNum}",
+                                thumbnail = item.poster
                             )
                         )
                     }
@@ -194,7 +276,14 @@ class MediaRepository(
             }
         }
 
-        val recs = ContentSafetyFilter.filterItems(parseMediaList(data.optJSONArray("recommendations")))
+        // Fetch related recommendations
+        val relRes = client.request("GET", "/subject-api/related", params = mapOf("subjectId" to subjectId))
+        val relData = relRes.optJSONObject("data")
+        val relArr = relData?.optJSONArray("items")
+            ?: relData?.optJSONArray("subjects")
+            ?: data.optJSONArray("recommendations")
+        val recs = ContentSafetyFilter.filterItems(parseMediaList(relArr))
+
         MediaDetail(
             item = item,
             cast = cast,
@@ -211,49 +300,75 @@ class MediaRepository(
         preferredQuality: String = config.defaultQuality,
         resourceId: String? = null
     ): ResolvedStream = withContext(Dispatchers.IO) {
-        val params = LinkedHashMap<String, String>().apply {
-            put("id", subjectId)
-            put("season", season.toString())
-            put("episode", episode.toString())
-            put("quality", preferredQuality)
+        val playHeaders = mapOf(
+            "User-Agent" to "MovieBox/4.0.02 (Android 14; Pixel 6)",
+            "X-M-Version" to "4.0.02"
+        )
+
+        val paramsV2 = LinkedHashMap<String, String>().apply {
+            put("subjectId", subjectId)
+            if (season > 0) put("se", season.toString())
+            if (episode > 0) put("ep", episode.toString())
             if (!resourceId.isNullOrBlank()) put("resourceId", resourceId)
         }
-        val res = client.request("GET", "/api/v1/media/stream", params = params)
-        val data = res.optJSONObject("data") ?: throw IllegalStateException("No stream data configured")
 
+        var res = client.request(
+            method = "GET",
+            endpoint = "/wefeed-mobile-bff/subject-api/play-info/v2",
+            params = paramsV2,
+            extraHeaders = playHeaders
+        )
+        var data = res.optJSONObject("data")
+        var streamArr = data?.optJSONArray("streams") ?: data?.optJSONArray("streamList")
+
+        if (streamArr == null || streamArr.length() == 0) {
+            res = client.request(
+                method = "GET",
+                endpoint = "/wefeed-mobile-bff/subject-api/play-info",
+                params = paramsV2,
+                extraHeaders = playHeaders
+            )
+            data = res.optJSONObject("data")
+            streamArr = data?.optJSONArray("streams") ?: data?.optJSONArray("streamList")
+        }
+
+        if (data == null) throw IllegalStateException("No stream data returned by server")
+
+        val globalCookie = data.optString("signCookie", data.optString("cookie", ""))
         val qualities = mutableListOf<StreamQualityOption>()
-        val qArr = data.optJSONArray("qualities")
-        if (qArr != null) {
-            for (i in 0 until qArr.length()) {
-                val q = qArr.optJSONObject(i) ?: continue
+        if (streamArr != null) {
+            for (i in 0 until streamArr.length()) {
+                val q = streamArr.optJSONObject(i) ?: continue
                 val u = q.optString("url", "").trim()
                 if (u.startsWith("http")) {
+                    val resLabel = q.optString("resolutions", q.optString("resolution", q.optString("quality", "720p")))
+                    val normalizedLabel = if (resLabel.all { it.isDigit() } && resLabel.isNotBlank()) "${resLabel}p" else resLabel.ifBlank { "720p" }
                     qualities.add(
                         StreamQualityOption(
                             url = u,
-                            quality = q.optString("quality", "720p"),
-                            signCookie = q.optString("cookie", ""),
-                            codec = q.optString("codec", ""),
-                            resourceId = q.optString("resourceId", ""),
-                            durationSec = q.optInt("durationSec", 0)
+                            quality = normalizedLabel,
+                            signCookie = q.optString("signCookie", globalCookie),
+                            codec = q.optString("codecName", q.optString("codec", "")),
+                            resourceId = q.optString("id", q.optString("resourceId", "")),
+                            durationSec = q.optInt("duration", 0)
                         )
                     )
                 }
             }
         }
 
-        val primaryUrl = data.optString("url", "").trim().ifBlank {
-            qualities.firstOrNull()?.url.orEmpty()
-        }
+        val chosen = qualities.firstOrNull { it.quality.equals(preferredQuality, ignoreCase = true) }
+            ?: qualities.firstOrNull()
+        val primaryUrl = chosen?.url ?: data.optString("url", "").trim()
         if (!primaryUrl.startsWith("http")) {
             throw IllegalStateException("No playable stream returned by API")
         }
         if (qualities.isEmpty()) {
-            qualities.add(StreamQualityOption(url = primaryUrl, quality = preferredQuality))
+            qualities.add(StreamQualityOption(url = primaryUrl, quality = preferredQuality, signCookie = globalCookie))
         }
 
         val subtitles = mutableListOf<SubtitleTrack>()
-        val subArr = data.optJSONArray("subtitles")
+        val subArr = data.optJSONArray("captions") ?: data.optJSONArray("subTitleList") ?: data.optJSONArray("subtitles")
         if (subArr != null) {
             for (i in 0 until subArr.length()) {
                 val s = subArr.optJSONObject(i) ?: continue
@@ -262,17 +377,17 @@ class MediaRepository(
                     subtitles.add(
                         SubtitleTrack(
                             url = u,
-                            language = s.optString("language", "Subtitle"),
-                            langCode = s.optString("langCode", "")
+                            language = s.optString("lanName", s.optString("language", "Subtitle")).ifBlank { "Subtitle" },
+                            langCode = s.optString("lan", s.optString("langCode", ""))
                         )
                     )
                 }
             }
         }
 
-        val cookie = data.optString("cookie", "")
-        val referer = data.optString("referer", "")
-        val userAgent = data.optString("userAgent", StreamApiClient.DEFAULT_USER_AGENT)
+        val cookie = chosen?.signCookie?.ifBlank { globalCookie } ?: globalCookie
+        val referer = data.optString("referer", "${client.activeBaseUrl}/")
+        val userAgent = StreamApiClient.DEFAULT_USER_AGENT
         val headers = LinkedHashMap<String, String>().apply {
             put("User-Agent", userAgent)
             if (cookie.isNotBlank()) put("Cookie", cookie)
@@ -288,57 +403,55 @@ class MediaRepository(
             headers = headers,
             isHls = lower.contains(".m3u8"),
             isDash = lower.contains(".mpd"),
-            durationSec = data.optInt("durationSec", 0),
+            durationSec = chosen?.durationSec ?: data.optInt("duration", 0),
             qualities = qualities,
             subtitles = subtitles,
-            streamId = data.optString("streamId", "${subjectId}_${season}_${episode}"),
+            streamId = chosen?.resourceId?.ifBlank { "${subjectId}_${season}_${episode}" } ?: "${subjectId}_${season}_${episode}",
             season = season,
             episode = episode
         )
     }
 
     suspend fun searchSubtitles(query: String): List<SubtitleTrack> = withContext(Dispatchers.IO) {
-        val clean = query.trim()
-        if (clean.isBlank()) return@withContext emptyList()
-        val res = client.request("GET", "/api/v1/subtitles/search", params = mapOf("q" to clean))
-        val arr = res.optJSONObject("data")?.optJSONArray("items") ?: res.optJSONArray("items")
-            ?: return@withContext emptyList()
-        val out = mutableListOf<SubtitleTrack>()
-        for (i in 0 until arr.length()) {
-            val s = arr.optJSONObject(i) ?: continue
-            val u = s.optString("url", "").trim()
-            if (u.startsWith("http")) {
-                out.add(
-                    SubtitleTrack(
-                        url = u,
-                        language = s.optString("language", "Subtitle"),
-                        langCode = s.optString("langCode", "")
-                    )
-                )
-            }
-        }
-        out
+        emptyList()
     }
 
     suspend fun requestOtp(account: String, type: Int = 1): AuthResult = withContext(Dispatchers.IO) {
-        val res = client.request(
-            "POST",
-            "/api/v1/auth/otp",
-            bodyJson = JSONObject().put("account", account).put("type", type)
-        )
-        AuthResult(success = res.optInt("code", -1) == 0, message = res.optString("msg", "Request sent"))
+        val payload = JSONObject().apply {
+            put("package_name", "com.community.oneroom")
+            put("type", type)
+            if (account.contains("@")) {
+                put("mail", account)
+                put("authType", 1)
+            } else {
+                put("phone", account)
+                put("authType", 0)
+            }
+        }
+        val res = client.request("POST", "/wefeed-mobile-bff/user-api/get-sms-code", bodyJson = payload)
+        val code = res.optInt("code", -1)
+        AuthResult(success = code == 0 || code == 200, message = res.optString("msg", "OTP Sent"))
     }
 
     suspend fun login(account: String, password: String): AuthResult = withContext(Dispatchers.IO) {
-        val res = client.request(
-            "POST",
-            "/api/v1/auth/login",
-            bodyJson = JSONObject().put("account", account).put("password", password)
-        )
+        val payload = JSONObject().apply {
+            put("password", StreamApiClient.md5Hex(password))
+            put("package_name", "com.community.oneroom")
+            put("type", 0)
+            if (account.contains("@")) {
+                put("mail", account)
+                put("authType", 1)
+            } else {
+                put("phone", account)
+                put("authType", 0)
+            }
+        }
+        val res = client.request("POST", "/wefeed-mobile-bff/user-api/login", bodyJson = payload)
         val data = res.optJSONObject("data")
         val token = data?.optString("token", "").orEmpty()
         val uid = data?.optString("userId", "").orEmpty()
-        if (res.optInt("code", -1) == 0 && token.isNotBlank()) {
+        val code = res.optInt("code", -1)
+        if ((code == 0 || code == 200) && token.isNotBlank()) {
             config.updateSession(token = token, uid = uid, guest = false, name = account)
             AuthResult(success = true, message = "Logged in", token = token, userId = uid)
         } else {
@@ -347,15 +460,25 @@ class MediaRepository(
     }
 
     suspend fun register(account: String, password: String, otp: String): AuthResult = withContext(Dispatchers.IO) {
-        val res = client.request(
-            "POST",
-            "/api/v1/auth/register",
-            bodyJson = JSONObject().put("account", account).put("password", password).put("otp", otp)
-        )
+        val payload = JSONObject().apply {
+            put("password", StreamApiClient.md5Hex(password))
+            put("verificationCode", otp)
+            put("package_name", "com.community.oneroom")
+            put("type", 1)
+            if (account.contains("@")) {
+                put("mail", account)
+                put("authType", 1)
+            } else {
+                put("phone", account)
+                put("authType", 0)
+            }
+        }
+        val res = client.request("POST", "/wefeed-mobile-bff/user-api/register", bodyJson = payload)
         val data = res.optJSONObject("data")
         val token = data?.optString("token", "").orEmpty()
         val uid = data?.optString("userId", "").orEmpty()
-        if (res.optInt("code", -1) == 0 && token.isNotBlank()) {
+        val code = res.optInt("code", -1)
+        if ((code == 0 || code == 200) && token.isNotBlank()) {
             config.updateSession(token = token, uid = uid, guest = false, name = account)
             AuthResult(success = true, message = "Registered", token = token, userId = uid)
         } else {
@@ -372,8 +495,9 @@ class MediaRepository(
         val out = mutableListOf<MediaItem>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            if (ContentSafetyFilter.isBlockedJson(obj)) continue
-            parseMediaItem(obj)?.let { out.add(it) }
+            val target = obj.optJSONObject("subject") ?: obj
+            if (ContentSafetyFilter.isBlockedJson(target)) continue
+            parseMediaItem(target)?.let { out.add(it) }
         }
         return out
     }
@@ -382,17 +506,32 @@ class MediaRepository(
         val id = obj.optString("subjectId", obj.optString("id", "")).trim()
         val title = obj.optString("title", obj.optString("name", "")).trim()
         if (id.isBlank() || title.isBlank()) return null
+
+        val coverObj = obj.optJSONObject("cover")
+        val poster = coverObj?.optString("url", "").orEmpty()
+            .ifBlank { obj.optString("cover", "") }
+            .ifBlank { obj.optString("poster", "") }
+            .ifBlank { obj.optString("image", "") }
+
+        val score = obj.optString("imdbRatingValue", obj.optString("score", "N/A")).ifBlank { "N/A" }
+        val releaseDate = obj.optString("releaseDate", obj.optString("releaseYear", obj.optString("year", "")))
+        val year = if (releaseDate.length >= 4) releaseDate.take(4) else releaseDate.ifBlank { "N/A" }
+        val durationSec = obj.optInt("duration", 0)
+        val runtime = obj.optString("runtime", "").ifBlank {
+            if (durationSec > 60) "${durationSec / 60}m" else ""
+        }
+
         return MediaItem(
             subjectId = id,
             title = title,
-            poster = obj.optString("poster", obj.optString("cover", "")),
-            score = obj.optString("score", "N/A").ifBlank { "N/A" },
-            releaseYear = obj.optString("releaseYear", obj.optString("year", "N/A")).ifBlank { "N/A" },
+            poster = poster,
+            score = score,
+            releaseYear = year,
             subjectType = obj.optInt("subjectType", 1),
-            runtime = obj.optString("runtime", ""),
-            description = obj.optString("description", ""),
-            actionType = obj.optString("actionType", "movie"),
-            categoryId = obj.optString("categoryId", "").ifBlank { null },
+            runtime = runtime,
+            description = obj.optString("description", obj.optString("intro", "")),
+            actionType = obj.optString("actionType", if (obj.optInt("subjectType", 1) == 2) "tv" else "movie"),
+            categoryId = obj.optString("genre", obj.optString("categoryId", "")).ifBlank { null },
             isFavorite = db.isInWatchlist(id)
         )
     }
