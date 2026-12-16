@@ -53,7 +53,7 @@ class MediaRepository(
         for (i in 0 until arr.length()) {
             val sec = arr.optJSONObject(i) ?: continue
             val title = sec.optString("title", "").trim()
-            if (ContentSafetyFilter.isBlockedSectionTitle(title)) continue
+            if (ContentSafetyFilter.isBlockedQuery(title)) continue
             val items = parseMediaList(sec.optJSONArray("items"))
             if (items.isNotEmpty()) {
                 sections.add(
@@ -129,7 +129,7 @@ class MediaRepository(
         val res = client.request("GET", "/api/v1/media/detail", params = mapOf("id" to subjectId))
         val data = res.optJSONObject("data") ?: return@withContext null
         val itemObj = data.optJSONObject("item") ?: data
-        if (ContentSafetyFilter.isBlockedRaw(itemObj)) return@withContext null
+        if (ContentSafetyFilter.isBlockedJson(itemObj)) return@withContext null
 
         val item = parseMediaItem(itemObj) ?: return@withContext null
 
@@ -372,7 +372,7 @@ class MediaRepository(
         val out = mutableListOf<MediaItem>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            if (ContentSafetyFilter.isBlockedRaw(obj)) continue
+            if (ContentSafetyFilter.isBlockedJson(obj)) continue
             parseMediaItem(obj)?.let { out.add(it) }
         }
         return out
