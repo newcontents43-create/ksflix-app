@@ -11,7 +11,7 @@ class ApiConfigManager(context: Context) {
     companion object {
         const val DEFAULT_GUEST_TOKEN = ""
         const val DEFAULT_GUEST_UID = ""
-        const val DEFAULT_UPDATE_MANIFEST_URL = ""
+        const val DEFAULT_UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/newcontents43-create/ksflix-app/main/latest.json"
 
         val DEFAULT_HOST_POOL = listOf(
             "https://apig.inmoviebox.com",

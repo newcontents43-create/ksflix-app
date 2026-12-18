@@ -11,3 +11,5 @@
 *.p12
 *.jks
 *.keystore
+/dist
+*.apk
