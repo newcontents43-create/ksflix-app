@@ -99,12 +99,26 @@ class MediaRepository(
         val out = mutableListOf<MediaItem>()
 
         // search/v2 returns data.results[].subjects
+        // Primary matches have blank title & topicType == "SUBJECT"; skip "Related Sports/Music/FightZone" junk groups
         val resultsArr = data?.optJSONArray("results")
         if (resultsArr != null) {
             for (i in 0 until resultsArr.length()) {
                 val grp = resultsArr.optJSONObject(i) ?: continue
+                val grpTitle = grp.optString("title", "").trim()
+                val topicType = grp.optString("topicType", "").trim()
+                if (grpTitle.startsWith("Related", ignoreCase = true)) continue
+                if (topicType.isNotBlank() && !topicType.equals("SUBJECT", ignoreCase = true)) continue
                 val subs = grp.optJSONArray("subjects") ?: grp.optJSONArray("items")
                 out.addAll(parseMediaList(subs))
+            }
+            // Fallback only if primary group was completely empty
+            if (out.isEmpty()) {
+                for (i in 0 until resultsArr.length()) {
+                    val grp = resultsArr.optJSONObject(i) ?: continue
+                    val subs = grp.optJSONArray("subjects") ?: grp.optJSONArray("items")
+                    out.addAll(parseMediaList(subs))
+                    if (out.isNotEmpty()) break
+                }
             }
         }
 
@@ -340,16 +354,37 @@ class MediaRepository(
             if (!resourceId.isNullOrBlank()) put("resourceId", resourceId)
         }
 
-        val attempts = listOf(
-            "/wefeed-mobile-bff/subject-api/play-info/v2" to paramsWithEp,
-            "/wefeed-mobile-bff/subject-api/play-info/v2" to paramsMovie,
-            "/wefeed-mobile-bff/subject-api/play-info/v2" to paramsMovieZero,
-            "/wefeed-mobile-bff/subject-api/play-info" to paramsWithEp,
-            "/wefeed-mobile-bff/subject-api/play-info" to paramsMovieZero
-        )
+        // If season <= 0 or episode <= 0 (movie), try movie params first; otherwise try episode params first
+        val attempts = if (season <= 0 || episode <= 0) {
+            listOf(
+                "/wefeed-mobile-bff/subject-api/play-info/v2" to paramsMovie,
+                "/wefeed-mobile-bff/subject-api/play-info/v2" to paramsMovieZero,
+                "/wefeed-mobile-bff/subject-api/play-info" to paramsMovieZero
+            )
+        } else {
+            listOf(
+                "/wefeed-mobile-bff/subject-api/play-info/v2" to paramsWithEp,
+                "/wefeed-mobile-bff/subject-api/play-info/v2" to paramsMovie,
+                "/wefeed-mobile-bff/subject-api/play-info/v2" to paramsMovieZero,
+                "/wefeed-mobile-bff/subject-api/play-info" to paramsWithEp,
+                "/wefeed-mobile-bff/subject-api/play-info" to paramsMovieZero
+            )
+        }
+
+        fun maxDurationOf(arr: JSONArray?): Int {
+            if (arr == null) return 0
+            var m = 0
+            for (i in 0 until arr.length()) {
+                val dur = arr.optJSONObject(i)?.optInt("duration", 0) ?: 0
+                if (dur > m) m = dur
+            }
+            return m
+        }
 
         var data: JSONObject? = null
         var streamArr: JSONArray? = null
+        var bestDur = -1
+
         for ((epPath, epParams) in attempts) {
             val res = client.request(
                 method = "GET",
@@ -360,12 +395,68 @@ class MediaRepository(
             val d = res.optJSONObject("data")
             val arr = d?.optJSONArray("streams") ?: d?.optJSONArray("streamList")
             if (arr != null && arr.length() > 0) {
+                val dur = maxDurationOf(arr)
+                if (dur > bestDur) {
+                    data = d
+                    streamArr = arr
+                    bestDur = dur
+                }
+                // Full movie/episode is >= 300s (5 mins); stop immediately if we got a full stream
+                if (dur >= 300) break
+            } else if (data == null && d != null) {
                 data = d
-                streamArr = arr
-                break
             }
-            if (data == null && d != null) {
-                data = d
+        }
+
+        // For movies (season <= 0) or if play-info returned short/dash streams, also fetch direct signed MP4 from resource/v2 (isVip=true)
+        val hasDirectMp4 = streamArr?.let { arr -> (0 until arr.length()).any { arr.optJSONObject(it)?.optString("url", "")?.lowercase()?.contains(".mp4") == true } } ?: false
+        if (bestDur < 300 || season <= 0 || !hasDirectMp4) {
+            val rParams = LinkedHashMap<String, String>().apply {
+                put("subjectId", subjectId)
+                put("page", "1")
+                put("perPage", "20")
+                put("all", "0")
+                put("startPosition", "1")
+                put("endPosition", "1")
+                put("pagerMode", "2")
+                put("resolution", "0")
+                put("isVip", "true")
+                if (season > 0 && episode > 0) {
+                    put("se", season.toString())
+                    put("epFrom", episode.toString())
+                    put("epTo", episode.toString())
+                }
+            }
+            val rRes = client.request("GET", "/wefeed-mobile-bff/subject-api/resource/v2", params = rParams)
+            val rData = rRes.optJSONObject("data")
+            val rList = rData?.optJSONArray("list")
+            if (rList != null && rList.length() > 0) {
+                val converted = JSONArray()
+                val totalDur = rData.optInt("durationSeconds", 0)
+                for (i in 0 until rList.length()) {
+                    val item = rList.optJSONObject(i) ?: continue
+                    val link = item.optString("resourceLink", "").trim()
+                    if (link.startsWith("http")) {
+                        converted.put(
+                            JSONObject().apply {
+                                put("url", link)
+                                put("resolutions", item.optString("resolution", "720p").ifBlank { "720p" })
+                                put("duration", totalDur)
+                                put("id", item.optString("id", ""))
+                            }
+                        )
+                    }
+                }
+                if (converted.length() > 0) {
+                    // Merge: put direct MP4 links from resource/v2 FIRST, then existing play-info streams as fallback
+                    if (streamArr != null && bestDur >= 300) {
+                        for (i in 0 until streamArr.length()) {
+                            streamArr.optJSONObject(i)?.let { converted.put(it) }
+                        }
+                    }
+                    streamArr = converted
+                    if (data == null) data = rData
+                }
             }
         }
 
@@ -394,7 +485,9 @@ class MediaRepository(
             }
         }
 
-        val chosen = qualities.firstOrNull { it.quality.equals(preferredQuality, ignoreCase = true) }
+        val chosen = qualities.firstOrNull { it.url.lowercase().contains(".mp4") && it.quality.equals(preferredQuality, ignoreCase = true) }
+            ?: qualities.firstOrNull { it.url.lowercase().contains(".mp4") }
+            ?: qualities.firstOrNull { it.quality.equals(preferredQuality, ignoreCase = true) }
             ?: qualities.firstOrNull()
         val primaryUrl = chosen?.url ?: data.optString("url", "").trim()
         if (!primaryUrl.startsWith("http")) {
@@ -427,7 +520,10 @@ class MediaRepository(
         val userAgent = StreamApiClient.DEFAULT_USER_AGENT
         val headers = LinkedHashMap<String, String>().apply {
             put("User-Agent", userAgent)
-            if (cookie.isNotBlank()) put("Cookie", cookie)
+            if (cookie.isNotBlank() && !primaryUrl.contains("sign=", ignoreCase = true)) {
+                val normCookie = if (cookie.contains("signCookie=") || cookie.contains("CloudFront-Policy")) cookie else "signCookie=$cookie"
+                put("Cookie", normCookie)
+            }
             if (referer.isNotBlank()) put("Referer", referer)
         }
 

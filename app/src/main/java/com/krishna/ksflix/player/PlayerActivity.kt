@@ -828,11 +828,13 @@ class PlayerActivity : ComponentActivity() {
                     return@launch
                 }
 
+                val reqSeason = if (subjectTypeState == 1) 0 else seasonState
+                val reqEpisode = if (subjectTypeState == 1) 0 else episodeState
                 runCatching {
                     repo.resolveStream(
                         subjectId = subjectIdState,
-                        season = seasonState,
-                        episode = episodeState,
+                        season = reqSeason,
+                        episode = reqEpisode,
                         preferredQuality = config.defaultQuality,
                         resourceId = resourceIdState
                     )
