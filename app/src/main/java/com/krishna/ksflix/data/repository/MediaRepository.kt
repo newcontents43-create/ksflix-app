@@ -176,11 +176,39 @@ class MediaRepository(
         }
 
         val data = res.optJSONObject("data")
-        val arr = data?.optJSONArray("items")
-            ?: data?.optJSONArray("subjects")
-            ?: data?.optJSONArray("list")
-            ?: res.optJSONArray("items")
-        ContentSafetyFilter.filterItems(parseMediaList(arr))
+        val out = mutableListOf<MediaItem>()
+
+        // search/v2 returns data.results[].subjects
+        val resultsArr = data?.optJSONArray("results")
+        if (resultsArr != null) {
+            for (i in 0 until resultsArr.length()) {
+                val grp = resultsArr.optJSONObject(i) ?: continue
+                val grpTitle = grp.optString("title", "").trim()
+                val topicType = grp.optString("topicType", "").trim()
+                if (grpTitle.startsWith("Related", ignoreCase = true)) continue
+                if (topicType.isNotBlank() && !topicType.equals("SUBJECT", ignoreCase = true)) continue
+                val subs = grp.optJSONArray("subjects") ?: grp.optJSONArray("items")
+                out.addAll(parseMediaList(subs))
+            }
+            if (out.isEmpty()) {
+                for (i in 0 until resultsArr.length()) {
+                    val grp = resultsArr.optJSONObject(i) ?: continue
+                    val subs = grp.optJSONArray("subjects") ?: grp.optJSONArray("items")
+                    out.addAll(parseMediaList(subs))
+                    if (out.isNotEmpty()) break
+                }
+            }
+        }
+
+        if (out.isEmpty()) {
+            val arr = data?.optJSONArray("items")
+                ?: data?.optJSONArray("subjects")
+                ?: data?.optJSONArray("list")
+                ?: res.optJSONArray("items")
+            out.addAll(parseMediaList(arr))
+        }
+
+        ContentSafetyFilter.filterItems(out.distinctBy { it.subjectId })
     }
 
     suspend fun getSearchSuggestions(): List<String> = withContext(Dispatchers.IO) {

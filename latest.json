@@ -1,8 +1,8 @@
 {
-  "versionCode": 22,
-  "versionName": "1.5.0",
+  "versionCode": 23,
+  "versionName": "1.5.1",
   "apkUrl": "https://github.com/newcontents43-create/ksflix-app/releases/latest/download/KSFlix.apk",
-  "changelog": "Full movie playback fixed, KrishnaS Founder card added, and automatic update alerts enabled.",
+  "changelog": "Fixed Search results for all movies, anime, and web series.",
   "notice": {
     "id": "",
     "title": "",
