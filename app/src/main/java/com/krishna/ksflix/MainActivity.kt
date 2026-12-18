@@ -59,7 +59,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -176,8 +180,8 @@ private fun KSFlixRootApp(container: AppContainer) {
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        // Silent background check for OTA update & remote announcement
-        delay(1_400L)
+        // Check for OTA update & remote announcement immediately on launch
+        delay(800L)
         container.appUpdater.checkForUpdate().onSuccess { info ->
             if (info.isUpdateAvailable) {
                 pendingUpdate = info
@@ -188,6 +192,23 @@ private fun KSFlixRootApp(container: AppContainer) {
                 }
             }
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && pendingUpdate == null && !isDownloadingUpdate) {
+                scope.launch {
+                    container.appUpdater.checkForUpdate().onSuccess { info ->
+                        if (info.isUpdateAvailable) {
+                            pendingUpdate = info
+                        }
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(UkBlack)) {
