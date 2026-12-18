@@ -516,15 +516,14 @@ class MediaRepository(
         }
 
         val cookie = chosen?.signCookie?.ifBlank { globalCookie } ?: globalCookie
-        val referer = data.optString("referer", "${client.activeBaseUrl}/")
-        val userAgent = StreamApiClient.DEFAULT_USER_AGENT
+        val referer = ""
+        val userAgent = "ExoPlayerLib/2.18.7"
         val headers = LinkedHashMap<String, String>().apply {
             put("User-Agent", userAgent)
             if (cookie.isNotBlank() && !primaryUrl.contains("sign=", ignoreCase = true)) {
                 val normCookie = if (cookie.contains("signCookie=") || cookie.contains("CloudFront-Policy")) cookie else "signCookie=$cookie"
                 put("Cookie", normCookie)
             }
-            if (referer.isNotBlank()) put("Referer", referer)
         }
 
         val lower = primaryUrl.lowercase()
